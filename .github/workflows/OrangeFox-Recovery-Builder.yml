@@ -119,7 +119,55 @@ jobs:
           <project name="LineageOS/android_hardware_samsung_nfc" path="hardware/samsung/nfc" remote="github" revision="lineage-17.1" />
         </manifest>
         EOF
-        repo sync -j$(nproc) --force-sync
+
+    - name: Self-Healing Repo Sync
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
+        
+        MAX_ATTEMPTS=5
+        ATTEMPT=1
+        
+        while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
+          echo "::group::Sync Attempt $ATTEMPT of $MAX_ATTEMPTS"
+          
+          # Try a standard sync first, then a gentle one if it fails.
+          if [ $ATTEMPT -eq 1 ]; then
+            repo sync -j$(nproc) --force-sync --retry-fetches=10
+          else
+            # Use -j1 --fail-fast to isolate the problem repo and see a clearer error.
+            repo sync -j1 --fail-fast --retry-fetches=10
+          fi
+          
+          SYNC_EXIT_CODE=$?
+          echo "::endgroup::"
+          
+          if [ $SYNC_EXIT_CODE -eq 0 ]; then
+            echo "✅ Repo sync succeeded on attempt $ATTEMPT."
+            exit 0
+          fi
+          
+          echo "⚠️ Sync attempt $ATTEMPT failed with exit code $SYNC_EXIT_CODE. Attempting to clean up..."
+
+          # Parse the log to find repos that failed with "unsupported checkout state" and remove their broken .git folders.
+          # This is the core of the self-healing mechanism[reference:1].
+          FAILED_REPOS=$(repo sync -j1 --fail-fast 2>&1 | grep "unsupported checkout state" | sed -E 's/.*: \/.*\/([^/]+)\/\.git: unsupported checkout state/\1/')
+          
+          if [ -n "$FAILED_REPOS" ]; then
+            for REPO_PATH in $FAILED_REPOS; do
+              echo "  🧹 Cleaning corrupted metadata for: $REPO_PATH"
+              rm -rf ".repo/project-objects/${REPO_PATH}.git"
+              rm -rf "${REPO_PATH}/.git"
+            done
+          else
+            echo "  Could not automatically identify corrupted repos. A simple retry might still work."
+          fi
+          
+          ATTEMPT=$((ATTEMPT + 1))
+          sleep 5 # Brief pause before retrying
+        done
+        
+        echo "❌ Repo sync failed after $MAX_ATTEMPTS attempts."
+        exit 1
 
     - name: Check Manifest Branch
       uses: haya14busa/action-cond@v1
