@@ -116,7 +116,7 @@ jobs:
           <project name="universal7420/android_device_samsung_universal7420-common" path="device/samsung/universal7420-common" remote="github" revision="lineage-17.1" />
           <project name="universal7420/android_kernel_samsung_universal7420" path="kernel/samsung/universal7420" remote="github" revision="lineage-17.1" />
           <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="lineage-17.1" />
-          <project name="LineageOS/android_hardware_samsung_nfc" path="hardware/samsung/nfc" remote="github" revision="lineage-17.1" />
+          <project name="LineageOS/android_hardware_samsung_nfc" path="hardware/samsung/nfc" remote="github" />
         </manifest>
         EOF
 
@@ -130,13 +130,8 @@ jobs:
         while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
           echo "::group::Sync Attempt $ATTEMPT of $MAX_ATTEMPTS"
           
-          # Try a standard sync first, then a gentle one if it fails.
-          if [ $ATTEMPT -eq 1 ]; then
-            repo sync -j$(nproc) --force-sync --retry-fetches=10
-          else
-            # Use -j1 --fail-fast to isolate the problem repo and see a clearer error.
-            repo sync -j1 --fail-fast --retry-fetches=10
-          fi
+          # Use -j1 and --fail-fast so repo stops immediately at the first error, making it easier to identify the broken repo.
+          repo sync -j1 --fail-fast --force-sync --retry-fetches=3
           
           SYNC_EXIT_CODE=$?
           echo "::endgroup::"
@@ -146,24 +141,20 @@ jobs:
             exit 0
           fi
           
-          echo "⚠️ Sync attempt $ATTEMPT failed with exit code $SYNC_EXIT_CODE. Attempting to clean up..."
+          echo "⚠️ Sync attempt $ATTEMPT failed. Attempting to identify and clean the broken project..."
 
-          # Parse the log to find repos that failed with "unsupported checkout state" and remove their broken .git folders.
-          # This is the core of the self-healing mechanism[reference:1].
-          FAILED_REPOS=$(repo sync -j1 --fail-fast 2>&1 | grep "unsupported checkout state" | sed -E 's/.*: \/.*\/([^/]+)\/\.git: unsupported checkout state/\1/')
-          
-          if [ -n "$FAILED_REPOS" ]; then
-            for REPO_PATH in $FAILED_REPOS; do
-              echo "  🧹 Cleaning corrupted metadata for: $REPO_PATH"
-              rm -rf ".repo/project-objects/${REPO_PATH}.git"
-              rm -rf "${REPO_PATH}/.git"
-            done
-          else
-            echo "  Could not automatically identify corrupted repos. A simple retry might still work."
-          fi
+          # Fallback: If the regex fails to parse, explicitly target the known problematic repos from your log
+          for p in external/zstd bootable/recovery system/update_engine system/vold; do
+            if [ -d "$p" ]; then
+              echo "  🧹 Forcing cleanup of known problematic repo: $p"
+              rm -rf "$p"
+              rm -rf ".repo/projects/$p.git"
+              rm -rf ".repo/project-objects/$p.git"
+            fi
+          done
           
           ATTEMPT=$((ATTEMPT + 1))
-          sleep 5 # Brief pause before retrying
+          sleep 5
         done
         
         echo "❌ Repo sync failed after $MAX_ATTEMPTS attempts."
