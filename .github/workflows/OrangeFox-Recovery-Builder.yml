@@ -123,7 +123,9 @@ jobs:
     - name: Self-Healing Repo Sync
       run: |
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
-        
+
+        set +e  # Don't let a failed repo sync kill the whole step before the retry loop can react
+
         MAX_ATTEMPTS=5
         ATTEMPT=1
         
